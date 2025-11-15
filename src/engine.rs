@@ -32,8 +32,9 @@ use {
         result::{ReedlineError, ReedlineErrorVariants},
         terminal_extensions::{bracketed_paste::BracketedPasteGuard, kitty::KittyProtocolGuard},
         utils::text_manipulation,
-        EditCommand, ExampleHighlighter, Highlighter, LineBuffer, Menu, MenuEvent, Prompt,
-        PromptHistorySearch, ReedlineMenu, Signal, UndoBehavior, ValidationResult, Validator,
+        AbbreviationExpander, EditCommand, ExampleHighlighter, Highlighter, LineBuffer, Menu,
+        MenuEvent, Prompt, PromptHistorySearch, ReedlineMenu, Signal, UndoBehavior,
+        ValidationResult, Validator,
     },
     crossterm::{
         cursor::{SetCursorStyle, Show},
@@ -119,6 +120,9 @@ pub struct Reedline {
 
     // Validator
     validator: Option<Box<dyn Validator>>,
+
+    // Abbreviation expander
+    abbreviation_expander: Option<Box<dyn AbbreviationExpander>>,
 
     // Stdout
     painter: Painter,
@@ -206,6 +210,7 @@ impl Reedline {
         let completer = Box::<DefaultCompleter>::default();
         let hinter = None;
         let validator = None;
+        let abbreviation_expander = None;
         let edit_mode = Box::<Emacs>::default();
         let hist_session_id = None;
 
@@ -234,6 +239,7 @@ impl Reedline {
             hinter,
             hide_hints: false,
             validator,
+            abbreviation_expander,
             use_ansi_coloring: true,
             cwd: None,
             menus: Vec::new(),
@@ -463,6 +469,27 @@ impl Reedline {
     #[must_use]
     pub fn with_validator(mut self, validator: Box<dyn Validator>) -> Self {
         self.validator = Some(validator);
+        self
+    }
+
+    /// A builder to configure an [`AbbreviationExpander`] to expand abbreviations
+    ///
+    /// # Example
+    /// ```rust
+    /// use reedline::{Reedline, DefaultAbbreviationExpander, AbbreviationExpander};
+    ///
+    /// let mut abbr = DefaultAbbreviationExpander::default();
+    /// abbr.add("gco".to_string(), "git checkout".to_string());
+    /// abbr.add("gst".to_string(), "git status".to_string());
+    ///
+    /// let mut line_editor = Reedline::create()
+    ///     .with_abbreviation_expander(Box::new(abbr));
+    /// ```
+    pub fn with_abbreviation_expander(
+        mut self,
+        abbreviation_expander: Box<dyn AbbreviationExpander>,
+    ) -> Self {
+        self.abbreviation_expander = Some(abbreviation_expander);
         self
     }
 
@@ -1128,6 +1155,11 @@ impl Reedline {
                 unreachable!()
             }
             ReedlineEvent::Enter => {
+                // First try abbreviation expansion
+                if let Some(event) = self.expand_abbreviations() {
+                    return self.handle_editor_event(prompt, event);
+                }
+
                 #[cfg(feature = "bashisms")]
                 if let Some(event) = self.parse_bang_command() {
                     return self.handle_editor_event(prompt, event);
@@ -1144,6 +1176,11 @@ impl Reedline {
                 }
             }
             ReedlineEvent::Submit => {
+                // First try abbreviation expansion
+                if let Some(event) = self.expand_abbreviations() {
+                    return self.handle_editor_event(prompt, event);
+                }
+
                 #[cfg(feature = "bashisms")]
                 if let Some(event) = self.parse_bang_command() {
                     return self.handle_editor_event(prompt, event);
@@ -1151,6 +1188,11 @@ impl Reedline {
                 Ok(self.submit_buffer(prompt)?)
             }
             ReedlineEvent::SubmitOrNewline => {
+                // First try abbreviation expansion
+                if let Some(event) = self.expand_abbreviations() {
+                    return self.handle_editor_event(prompt, event);
+                }
+
                 #[cfg(feature = "bashisms")]
                 if let Some(event) = self.parse_bang_command() {
                     return self.handle_editor_event(prompt, event);
@@ -1543,8 +1585,31 @@ impl Reedline {
         }
     }
 
+    /// Attempt to expand abbreviations in the current buffer
+    fn expand_abbreviations(&mut self) -> Option<ReedlineEvent> {
+        if let Some(expander) = &self.abbreviation_expander {
+            let buffer = self.editor.get_buffer();
+            let pos = self.editor.insertion_point();
+
+            if let Some(expansion) = expander.expand(buffer, pos) {
+                let edits = vec![
+                    EditCommand::MoveToPosition {
+                        position: expansion.start,
+                        select: false,
+                    },
+                    EditCommand::ReplaceChars(
+                        expansion.end - expansion.start,
+                        expansion.replacement,
+                    ),
+                ];
+
+                return Some(ReedlineEvent::Edit(edits));
+            }
+        }
+        None
+    }
+
     #[cfg(feature = "bashisms")]
-    /// Parses the ! command to replace entries from the history
     fn parse_bang_command(&mut self) -> Option<ReedlineEvent> {
         let buffer = self.editor.get_buffer();
         let parsed = parse_selection_char(buffer, '!');

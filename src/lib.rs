@@ -278,6 +278,9 @@ pub use hinter::{DefaultHinter, Hinter};
 mod validator;
 pub use validator::{DefaultValidator, ValidationResult, Validator};
 
+mod abbreviation;
+pub use abbreviation::{AbbreviationExpander, DefaultAbbreviationExpander, Expansion};
+
 mod menu;
 pub use menu::{
     menu_functions, ColumnarMenu, DescriptionMenu, DescriptionMode, IdeMenu, ListMenu, Menu,
